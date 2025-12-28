@@ -1,8 +1,6 @@
 package cors
 
 import (
-	"bytes"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -602,44 +600,8 @@ func TestSpec(t *testing.T) {
 	}
 }
 
-func TestDebug(t *testing.T) {
-	s := New(Options{
-		Debug: true,
-	})
-
-	if s.Log == nil {
-		t.Error("Logger not created when debug=true")
-	}
-}
-
-type testLogger struct {
-	buf *bytes.Buffer
-}
-
-func (l *testLogger) Printf(format string, v ...interface{}) {
-	fmt.Fprintf(l.buf, format, v...)
-}
-
-func TestLogger(t *testing.T) {
-	logger := &testLogger{buf: &bytes.Buffer{}}
-	s := New(Options{
-		Logger: logger,
-	})
-
-	if s.Log == nil {
-		t.Error("Logger not created when Logger is set")
-	}
-	s.logf("test")
-	if logger.buf.String() != "test" {
-		t.Error("Logger not used")
-	}
-}
-
 func TestDefault(t *testing.T) {
 	s := Default()
-	if s.Log != nil {
-		t.Error("c.log should be nil when Default")
-	}
 	if !s.allowedOriginsAll {
 		t.Error("c.allowedOriginsAll should be true when Default")
 	}

@@ -21,9 +21,8 @@ The resulting handler is a standard net/http handler.
 package cors
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 
@@ -91,21 +90,10 @@ type Options struct {
 	// Provides a status code to use for successful OPTIONS requests.
 	// Default value is http.StatusNoContent (204).
 	OptionsSuccessStatus int
-	// Debugging flag adds additional output to debug server side CORS issues
-	Debug bool
-	// Adds a custom logger, implies Debug is true
-	Logger Logger
-}
-
-// Logger generic interface for logger
-type Logger interface {
-	Printf(string, ...interface{})
 }
 
 // Cors http handler
 type Cors struct {
-	// Debug logger
-	Log Logger
 	// Normalized list of plain allowed origins
 	allowedOrigins []string
 	// List of allowed origins containing wildcards
@@ -142,10 +130,6 @@ func New(options Options) *Cors {
 		allowCredentials:    options.AllowCredentials,
 		allowPrivateNetwork: options.AllowPrivateNetwork,
 		optionPassthrough:   options.OptionsPassthrough,
-		Log:                 options.Logger,
-	}
-	if options.Debug && c.Log == nil {
-		c.Log = log.New(os.Stdout, "[cors] ", log.LstdFlags)
 	}
 
 	// Allowed origins
@@ -272,7 +256,7 @@ func AllowAll() *Cors {
 func (c *Cors) Handler(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-			c.logf("Handler: Preflight request")
+			slog.DebugContext(r.Context(), "Handler: Preflight request")
 			c.handlePreflight(w, r)
 			// Preflight requests are standalone and should stop the chain as some other
 			// middleware may not handle OPTIONS requests correctly. One typical example
@@ -284,7 +268,7 @@ func (c *Cors) Handler(h http.Handler) http.Handler {
 				w.WriteHeader(c.optionsSuccessStatus)
 			}
 		} else {
-			c.logf("Handler: Actual request")
+			slog.DebugContext(r.Context(), "Handler: Actual request")
 			c.handleActualRequest(w, r)
 			h.ServeHTTP(w, r)
 		}
@@ -294,12 +278,12 @@ func (c *Cors) Handler(h http.Handler) http.Handler {
 // HandlerFunc provides Martini compatible handler
 func (c *Cors) HandlerFunc(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-		c.logf("HandlerFunc: Preflight request")
+		slog.DebugContext(r.Context(), "HandlerFunc: Preflight request")
 		c.handlePreflight(w, r)
 
 		w.WriteHeader(c.optionsSuccessStatus)
 	} else {
-		c.logf("HandlerFunc: Actual request")
+		slog.DebugContext(r.Context(), "HandlerFunc: Actual request")
 		c.handleActualRequest(w, r)
 	}
 }
@@ -307,7 +291,7 @@ func (c *Cors) HandlerFunc(w http.ResponseWriter, r *http.Request) {
 // Negroni compatible interface
 func (c *Cors) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 	if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-		c.logf("ServeHTTP: Preflight request")
+		slog.DebugContext(r.Context(), "ServeHTTP: Preflight request")
 		c.handlePreflight(w, r)
 		// Preflight requests are standalone and should stop the chain as some other
 		// middleware may not handle OPTIONS requests correctly. One typical example
@@ -319,7 +303,7 @@ func (c *Cors) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.Handl
 			w.WriteHeader(c.optionsSuccessStatus)
 		}
 	} else {
-		c.logf("ServeHTTP: Actual request")
+		slog.DebugContext(r.Context(), "ServeHTTP: Actual request")
 		c.handleActualRequest(w, r)
 		next(w, r)
 	}
@@ -331,7 +315,7 @@ func (c *Cors) handlePreflight(w http.ResponseWriter, r *http.Request) {
 	origin := r.Header.Get("Origin")
 
 	if r.Method != http.MethodOptions {
-		c.logf("  Preflight aborted: %s!=OPTIONS", r.Method)
+		slog.DebugContext(r.Context(), "Preflight aborted: method is not OPTIONS", slog.String("method", r.Method))
 		return
 	}
 	// Always set Vary headers
@@ -348,17 +332,17 @@ func (c *Cors) handlePreflight(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if origin == "" {
-		c.logf("  Preflight aborted: empty origin")
+		slog.DebugContext(r.Context(), "Preflight aborted: empty origin")
 		return
 	}
 	if !allowed {
-		c.logf("  Preflight aborted: origin '%s' not allowed", origin)
+		slog.DebugContext(r.Context(), "Preflight aborted: origin is not allowed", slog.String("origin", origin))
 		return
 	}
 
 	reqMethod := r.Header.Get("Access-Control-Request-Method")
 	if !c.isMethodAllowed(reqMethod) {
-		c.logf("  Preflight aborted: method '%s' not allowed", reqMethod)
+		slog.DebugContext(r.Context(), "Preflight aborted: method is not allowed", slog.String("method", reqMethod))
 		return
 	}
 	// Note: the Fetch standard guarantees that at most one
@@ -368,7 +352,7 @@ func (c *Cors) handlePreflight(w http.ResponseWriter, r *http.Request) {
 	// see https://github.com/rs/cors/issues/184.
 	reqHeaders, found := r.Header["Access-Control-Request-Headers"]
 	if found && !c.allowedHeadersAll && !c.allowedHeaders.Accepts(reqHeaders) {
-		c.logf("  Preflight aborted: headers '%v' not allowed", reqHeaders)
+		slog.DebugContext(r.Context(), "Preflight aborted: headers not allowed", slog.Any("headers", reqHeaders))
 		return
 	}
 	if c.allowedOriginsAll {
@@ -393,7 +377,7 @@ func (c *Cors) handlePreflight(w http.ResponseWriter, r *http.Request) {
 	if len(c.maxAge) > 0 {
 		headers["Access-Control-Max-Age"] = c.maxAge
 	}
-	c.logf("  Preflight response headers: %v", headers)
+	slog.DebugContext(r.Context(), "Preflight succeeds")
 }
 
 // handleActualRequest handles simple cross-origin requests, actual request or redirects
@@ -413,11 +397,11 @@ func (c *Cors) handleActualRequest(w http.ResponseWriter, r *http.Request) {
 		headers.Add("Vary", strings.Join(convert(additionalVaryHeaders, http.CanonicalHeaderKey), ", "))
 	}
 	if origin == "" {
-		c.logf("  Actual request no headers added: missing origin")
+		slog.DebugContext(r.Context(), "Actual request: no headers added: missing origin")
 		return
 	}
 	if !allowed {
-		c.logf("  Actual request no headers added: origin '%s' not allowed", origin)
+		slog.DebugContext(r.Context(), "Actual request: no headers added: origin is not allowed", slog.String("origin", origin))
 		return
 	}
 
@@ -426,7 +410,7 @@ func (c *Cors) handleActualRequest(w http.ResponseWriter, r *http.Request) {
 	// spec doesn't instruct to check the allowed methods for simple cross-origin requests.
 	// We think it's a nice feature to be able to have control on those methods though.
 	if !c.isMethodAllowed(r.Method) {
-		c.logf("  Actual request no headers added: method '%s' not allowed", r.Method)
+		slog.DebugContext(r.Context(), "Actual request: no headers added: method is not allowed", slog.String("method", r.Method))
 		return
 	}
 	if c.allowedOriginsAll {
@@ -440,14 +424,7 @@ func (c *Cors) handleActualRequest(w http.ResponseWriter, r *http.Request) {
 	if c.allowCredentials {
 		headers["Access-Control-Allow-Credentials"] = headerTrue
 	}
-	c.logf("  Actual response added headers: %v", headers)
-}
-
-// convenience method. checks if a logger is set.
-func (c *Cors) logf(format string, a ...interface{}) {
-	if c.Log != nil {
-		c.Log.Printf(format, a...)
-	}
+	slog.DebugContext(r.Context(), "Actual request: succeeded")
 }
 
 // check the Origin of a request. No origin at all is also allowed.
